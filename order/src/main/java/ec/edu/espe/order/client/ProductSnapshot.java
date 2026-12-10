@@ -1,0 +1,17 @@
+package ec.edu.espe.order.client;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+import java.math.BigDecimal;
+import java.util.UUID;
+
+@JsonIgnoreProperties(ignoreUnknown = true)
+public record ProductSnapshot(
+        UUID id,
+        String sku,
+        String nombre,
+        @JsonProperty("precio_venta") BigDecimal precioVenta,
+        Integer stock,
+        Boolean estado) {
+}

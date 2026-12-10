@@ -1,0 +1,8 @@
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 42.47 s -- in ec.edu.espe.order.OrderApplicationTests
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 62.76 s -- in ec.edu.espe.order.OrderDatabaseIntegrationTests
+[INFO] Tests run: 26, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 6.053 s -- in ec.edu.espe.order.OrderSecurityTests
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.324 s -- in ec.edu.espe.order.sync.ReferenceSyncJobTests
+[INFO] Tests run: 35, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+
+[exited with code 0]

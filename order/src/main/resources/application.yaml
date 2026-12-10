@@ -1,0 +1,53 @@
+spring:
+  application:
+    name: order
+  jpa:
+    # sesión JPA solo dentro del servicio: sin lazy loading en la vista
+    open-in-view: false
+    hibernate:
+      # el esquema lo crea db/init/01-schema.sql; la app solo lo valida (order_app sin permisos DDL)
+      ddl-auto: validate
+  data:
+    web:
+      pageable:
+        # límite de tamaño de página (CWE-770)
+        max-page-size: 50
+
+# nunca exponer detalles internos en respuestas de error (CWE-209)
+server:
+  # puerto del Order Service según el diagrama de arquitectura
+  port: ${SERVER_PORT:8001}
+  error:
+    include-stacktrace: never
+    include-message: never
+    include-binding-errors: never
+    include-exception: false
+
+# Swagger UI apagado por defecto: el contrato solo se publica en desarrollo (CWE-200)
+# rutas bajo /docs/orders para publicarlas detrás del API Gateway
+springdoc:
+  api-docs:
+    enabled: ${API_DOCS_ENABLED:false}
+    path: /docs/orders/v3/api-docs
+  swagger-ui:
+    enabled: ${API_DOCS_ENABLED:false}
+    path: /docs/orders/swagger-ui.html
+    persist-authorization: true
+
+# id de correlación en cada línea de log
+logging:
+  pattern:
+    correlation: "[${spring.application.name:},%X{requestId:-}] "
+
+# Microservicios con los que se validan las referencias externas
+services:
+  users:
+    url: ${USER_SERVICE_URL:http://localhost:3001}
+  products:
+    url: ${PRODUCT_SERVICE_URL:http://localhost:8000}
+  internal-api-key: ${INTERNAL_API_KEY:}
+  timeout: ${SERVICES_TIMEOUT:3s}
+  # réplica periódica de usuarios/productos (existencia + estado) en users_ref / products_ref
+  reference-sync-enabled: ${REFERENCE_SYNC_ENABLED:true}
+  reference-sync-initial-delay: ${REFERENCE_SYNC_INITIAL_DELAY:5s}
+  reference-sync-interval: ${REFERENCE_SYNC_INTERVAL:30s}

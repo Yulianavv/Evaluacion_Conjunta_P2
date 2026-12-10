@@ -1,0 +1,29 @@
+entryPoints:
+  web:
+    address: ":8080"
+    transport:
+      # Evita conexiones lentas que retienen recursos (CWE-400)
+      respondingTimeouts:
+        readTimeout: 30s
+        writeTimeout: 60s
+        idleTimeout: 60s
+
+providers:
+  file:
+    filename: /etc/traefik/routes.yml
+    watch: false
+
+ping:
+  entryPoint: web
+
+# Registro de accesos en JSON (CWE-778). Nunca se registra Authorization ni cookies.
+accessLog:
+  format: json
+  fields:
+    defaultMode: keep
+    headers:
+      defaultMode: drop
+      names:
+        User-Agent: keep
+        X-Request-Id: keep
+        X-Forwarded-For: keep

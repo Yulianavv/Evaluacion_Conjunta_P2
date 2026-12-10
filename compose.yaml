@@ -1,0 +1,239 @@
+name: secureshop
+
+# Sin .env, `docker compose up` usa valores de DEMOSTRACIÓN (solo uso local, gateway en 127.0.0.1).
+# Para cualquier otro entorno, crea .env a partir de .env.example: sus valores reemplazan a estos.
+#
+# Mínimo privilegio (CWE-250): cada PostgreSQL tiene un dueño del esquema (solo para
+# migración/seed) y un usuario de la API que solo lee y escribe datos.
+# db/postgres-init/01-app-role.sh crea ese usuario al inicializar el volumen.
+
+services:
+  users-db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: users_db
+      POSTGRES_USER: users_owner
+      POSTGRES_PASSWORD: ${USERS_DB_OWNER_PASSWORD:-demo_users_owner_2026}
+      APP_DB_USER: users_app
+      APP_DB_PASSWORD: ${USERS_DB_PASSWORD:-demo_users_app_2026}
+    volumes:
+      - users-data:/var/lib/postgresql
+      - ./db/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  product-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: product_db
+      POSTGRES_USER: product_owner
+      POSTGRES_PASSWORD: ${PRODUCT_DB_OWNER_PASSWORD:-demo_product_owner_2026}
+      APP_DB_USER: product_app
+      APP_DB_PASSWORD: ${PRODUCT_DB_PASSWORD:-demo_product_app_2026}
+    volumes:
+      - product-data:/var/lib/postgresql/data
+      - ./db/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  order-db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: order_db
+      MYSQL_USER: order_app
+      MYSQL_PASSWORD: ${ORDER_DB_PASSWORD:-demo_order_app_2026}
+      MYSQL_ROOT_PASSWORD: ${ORDER_DB_ROOT_PASSWORD:-demo_order_root_2026}
+    volumes:
+      - order-data:/var/lib/mysql
+      # Esquema, FK a tablas de referencia, triggers, procedimientos y permisos mínimos
+      - ./order/db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=tcp -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -e 'SELECT 1'"]
+      interval: 5s
+      timeout: 4s
+      start_period: 30s
+      retries: 20
+
+  # Crea el esquema (tablas, trigger de separación de funciones) como dueño y carga
+  # roles/usuarios de demostración. Idempotente; corre antes de la API.
+  users-seed:
+    build: ./ms-users-nestjs
+    image: secureshop/users:local
+    command: ["node", "dist/database/seed.js"]
+    environment:
+      <<: &users-env
+        NODE_ENV: ${USERS_NODE_ENV:-development}
+        PORT: 3001
+        # Un salto: el gateway. Permite limitar intentos por IP real del cliente
+        TRUST_PROXY: "1"
+        CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:${GATEWAY_PORT:-8080},http://127.0.0.1:${GATEWAY_PORT:-8080}}
+        DB_HOST: users-db
+        DB_PORT: 5432
+        DB_DATABASE: users_db
+        DB_USERNAME: users_app
+        DB_PASSWORD: ${USERS_DB_PASSWORD:-demo_users_app_2026}
+        DB_SYNCHRONIZE: "false"
+        JWT_SECRET: ${JWT_SECRET:-demo-jwt-clave-local-SecureShop-2026-no-usar-en-produccion}
+        INTERNAL_API_KEY: ${INTERNAL_API_KEY:-demo-internal-key-SecureShop-2026-solo-local-0001}
+        GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+        GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+        GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:${GATEWAY_PORT:-8080}/api/v1/auth/google/callback}
+        AUTH_FRONTEND_URL: ${AUTH_FRONTEND_URL:-http://localhost:${GATEWAY_PORT:-8080}}
+        GMAIL_SENDER_EMAIL: ${GMAIL_SENDER_EMAIL:-}
+        GMAIL_REFRESH_TOKEN: ${GMAIL_REFRESH_TOKEN:-}
+        DEMO_ACCESS_CODE: ${DEMO_ACCESS_CODE:-}
+        EMAIL_MFA_ENABLED: ${EMAIL_MFA_ENABLED:-false}
+      DB_USERNAME: users_owner
+      DB_PASSWORD: ${USERS_DB_OWNER_PASSWORD:-demo_users_owner_2026}
+      DB_SYNCHRONIZE: "true"
+      SEED_USERS_PASSWORD: ${SEED_USERS_PASSWORD:-Demo#SecureShop2026}
+    depends_on:
+      users-db:
+        condition: service_healthy
+    restart: "no"
+
+  # API de usuarios: solo DML (users_app), sin synchronize
+  users:
+    image: secureshop/users:local
+    environment: *users-env
+    depends_on:
+      users-seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/v1/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+  # Crea el esquema de productos como dueño y carga el catálogo de ejemplo
+  products-migrate:
+    build: ./product-service
+    image: secureshop/products:local
+    command: ["python", "-m", "app.db.migrate"]
+    environment:
+      DB_HOST: product-db
+      DB_PORT: 5432
+      DB_NAME: product_db
+      DB_USER: product_owner
+      DB_PASSWORD: ${PRODUCT_DB_OWNER_PASSWORD:-demo_product_owner_2026}
+      ENABLE_SEED: ${PRODUCT_ENABLE_SEED:-true}
+    depends_on:
+      product-db:
+        condition: service_healthy
+    restart: "no"
+
+  # API de productos: solo DML (product_app), sin create_all
+  products:
+    image: secureshop/products:local
+    environment:
+      DB_HOST: product-db
+      DB_PORT: 5432
+      DB_NAME: product_db
+      DB_USER: product_app
+      DB_PASSWORD: ${PRODUCT_DB_PASSWORD:-demo_product_app_2026}
+      DB_INIT_SCHEMA: "false"
+      ENABLE_SEED: "false"
+      # Swagger UI en http://localhost:8080/docs/products (solo desarrollo local)
+      ENABLE_DOCS: ${API_DOCS_ENABLED:-true}
+      USER_SERVICE_URL: http://users:3001
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-demo-internal-key-SecureShop-2026-solo-local-0001}
+    depends_on:
+      products-migrate:
+        condition: service_completed_successfully
+      users:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+
+  orders:
+    build: ./order
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://order-db:3306/order_db?allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: order_app
+      SPRING_DATASOURCE_PASSWORD: ${ORDER_DB_PASSWORD:-demo_order_app_2026}
+      # El esquema lo crea order/db/init; la app solo lo valida (sin permisos DDL)
+      SPRING_JPA_HIBERNATE_DDL_AUTO: validate
+      USER_SERVICE_URL: http://users:3001
+      PRODUCT_SERVICE_URL: http://products:8000
+      # Sincronización periódica de users_ref / products_ref (validación de referencias en MySQL)
+      REFERENCE_SYNC_INTERVAL: ${REFERENCE_SYNC_INTERVAL:-30s}
+      # Swagger UI en http://localhost:8080/docs/orders (solo desarrollo local)
+      API_DOCS_ENABLED: ${API_DOCS_ENABLED:-true}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-demo-internal-key-SecureShop-2026-solo-local-0001}
+    depends_on:
+      order-db:
+        condition: service_healthy
+      users:
+        condition: service_healthy
+      products:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8001/health"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+  gateway:
+    build: ./api-gateway
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      users:
+        condition: service_healthy
+      products:
+        condition: service_healthy
+      orders:
+        condition: service_healthy
+      users-seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+
+  # Órdenes de ejemplo creadas por la API (stock, precios y referencias coherentes entre servicios).
+  # Idempotente: no crea órdenes si los clientes ya tienen alguna.
+  orders-seed:
+    image: node:24-alpine
+    command: ["node", "/seed/seed-orders.mjs"]
+    volumes:
+      - ./order/db/seed:/seed:ro
+    environment:
+      GATEWAY_URL: http://gateway:8080
+      SEED_USERS_PASSWORD: ${SEED_USERS_PASSWORD:-Demo#SecureShop2026}
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: "no"
+
+  # Evidencias: pruebas funcionales y de seguridad contra el stack ya levantado (no arranca con `up`).
+  # docker compose --profile evidencias run --rm evidencias  ->  docs/evidencias/api/resultado-api.md
+  evidencias:
+    image: node:24-alpine
+    profiles: ["evidencias"]
+    command: ["node", "/scripts/pruebas-api.mjs"]
+    volumes:
+      - ./scripts/evidencias:/scripts:ro
+      - ./docs/evidencias/api:/out
+    environment:
+      GATEWAY_URL: http://gateway:8080
+      SEED_USERS_PASSWORD: ${SEED_USERS_PASSWORD:-Demo#SecureShop2026}
+    restart: "no"
+
+volumes:
+  users-data:
+  product-data:
+  order-data:

@@ -1,0 +1,134 @@
+http:
+  routers:
+    # Endpoints de autenticación y registro: límite más estricto (CWE-307)
+    auth:
+      entryPoints: [web]
+      rule: >-
+        PathRegexp(`^/api/v1/auth/(login|refresh|email-code/verify|google/complete|google/register|password-change-required|password-reset/request|password-reset/confirm)$`) ||
+        Path(`/api/v1/users/register`)
+      priority: 100
+      middlewares: [auth-rate-limit, api-security-headers, body-limit]
+      service: users
+
+    users:
+      entryPoints: [web]
+      rule: >-
+        Path(`/api/v1/health`) ||
+        PathRegexp(`^/api/v1/(auth|users|roles|modulos|menus|user-roles)(/|$)`)
+      middlewares: [api-rate-limit, api-security-headers, body-limit, api-circuit-breaker]
+      service: users
+
+    products:
+      entryPoints: [web]
+      rule: PathRegexp(`^/api/v1/(products|categories|product-categories)(/|$)`)
+      middlewares: [api-rate-limit, api-security-headers, body-limit, api-circuit-breaker]
+      service: products
+
+    # Stock en tiempo real (WebSocket). Sin buffering: rompería el upgrade
+    products-ws:
+      entryPoints: [web]
+      rule: Path(`/api/v1/ws/stock`)
+      priority: 100
+      middlewares: [api-rate-limit]
+      service: products
+
+    products-health:
+      entryPoints: [web]
+      rule: Path(`/api/v1/health/products`)
+      middlewares: [products-health-path]
+      service: products
+
+    orders:
+      entryPoints: [web]
+      rule: PathRegexp(`^/api/v1/orders(/|$)`)
+      middlewares: [api-rate-limit, api-security-headers, body-limit, api-circuit-breaker]
+      service: orders
+
+    # Swagger UI de cada servicio (solo responde si la documentación está habilitada).
+    # "Try it out" llama a /api/v1/... por este mismo gateway, con sus límites y encabezados.
+    docs-users:
+      entryPoints: [web]
+      rule: PathPrefix(`/docs/users`)
+      middlewares: [api-rate-limit]
+      service: users
+
+    docs-products:
+      entryPoints: [web]
+      rule: PathPrefix(`/docs/products`)
+      middlewares: [api-rate-limit]
+      service: products
+
+    docs-orders:
+      entryPoints: [web]
+      rule: PathPrefix(`/docs/orders`)
+      middlewares: [api-rate-limit]
+      service: orders
+
+  middlewares:
+    products-health-path:
+      replacePath:
+        path: /health
+
+    # Cuota por IP para la API (CWE-770, CWE-400)
+    api-rate-limit:
+      rateLimit:
+        average: 50
+        period: 1s
+        burst: 100
+
+    # Login/registro: 20 intentos por minuto por IP (CWE-307)
+    auth-rate-limit:
+      rateLimit:
+        average: 20
+        period: 1m
+        burst: 10
+
+    # Tamaño máximo del cuerpo (las imágenes de roles viajan en base64)
+    body-limit:
+      buffering:
+        maxRequestBodyBytes: 5242880
+
+    # Corta el tráfico a un servicio que falla en cascada (CWE-400)
+    api-circuit-breaker:
+      circuitBreaker:
+        expression: NetworkErrorRatio() > 0.30 || ResponseCodeRatio(500, 600, 0, 600) > 0.50
+        checkPeriod: 10s
+        fallbackDuration: 30s
+        recoveryDuration: 30s
+
+    # Encabezados de seguridad solo en respuestas de la API
+    api-security-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        contentTypeNosniff: true
+        frameDeny: true
+        referrerPolicy: no-referrer
+        customResponseHeaders:
+          X-Powered-By: ""
+          Server: ""
+
+  serversTransports:
+    # Timeouts hacia los microservicios (CWE-400)
+    backend-transport:
+      forwardingTimeouts:
+        dialTimeout: 5s
+        responseHeaderTimeout: 30s
+        idleConnTimeout: 90s
+
+  services:
+    users:
+      loadBalancer:
+        serversTransport: backend-transport
+        servers:
+          - url: http://users:3001
+    products:
+      loadBalancer:
+        serversTransport: backend-transport
+        servers:
+          - url: http://products:8000
+    orders:
+      loadBalancer:
+        serversTransport: backend-transport
+        servers:
+          - url: http://orders:8001

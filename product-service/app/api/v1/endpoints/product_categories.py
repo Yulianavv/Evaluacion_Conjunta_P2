@@ -1,0 +1,514 @@
+from uuid import UUID
+
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Response,
+    status,
+)
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_db
+
+from app.core.audit import (
+    audit_event,
+    diff_changes,
+    snapshot,
+)
+
+from app.crud.category import (
+    get_category,
+)
+
+from app.crud.product import (
+    get_product,
+)
+
+from app.crud.product_category import (
+    create_product_category,
+    delete_product_category,
+    get_categories_by_product,
+    get_product_categories,
+    get_product_category,
+    get_products_by_category,
+    update_product_category,
+)
+
+from app.schemas.auth import (
+    AuthenticatedUser,
+)
+
+from app.schemas.product_category import (
+    ProductCategoryCreate,
+    ProductCategoryRead,
+    ProductCategoryUpdate,
+)
+
+from app.security.dependencies import (
+    require_roles,
+)
+
+from app.security.roles import (
+    PRODUCT_CATEGORY_WRITE_ROLES,
+    READ_ROLES,
+)
+
+# ============================================================
+# ROUTER
+# ============================================================
+
+router = APIRouter(
+    prefix="/product-categories",
+    tags=["Product Categories"],
+)
+
+
+# ============================================================
+# POST /product-categories
+#
+# Asignar una categoría a un producto.
+#
+# Seguridad:
+# ADMIN
+# ============================================================
+
+
+@router.post(
+    "/",
+    response_model=ProductCategoryRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Asignar categoría a producto",
+    description=(
+        "Crea una relación entre "
+        "un producto y una categoría. "
+        "Requiere rol ADMIN."
+    ),
+)
+def create_product_category_endpoint(
+    payload: ProductCategoryCreate,
+    current_user: AuthenticatedUser = Depends(
+        require_roles(*PRODUCT_CATEGORY_WRITE_ROLES)
+    ),
+    db: Session = Depends(get_db),
+):
+
+    # --------------------------------------------------------
+    # Verificar que el producto exista
+    # --------------------------------------------------------
+
+    product = get_product(
+        db,
+        payload.product_id,
+    )
+
+    if product is None:
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=("Producto no encontrado"),
+        )
+
+    # --------------------------------------------------------
+    # Verificar que la categoría exista
+    # --------------------------------------------------------
+
+    category = get_category(
+        db,
+        payload.category_id,
+    )
+
+    if category is None:
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=("Categoría no encontrada"),
+        )
+
+    # --------------------------------------------------------
+    # Crear relación
+    # --------------------------------------------------------
+
+    try:
+
+        relation = create_product_category(
+            db,
+            payload,
+        )
+
+    except IntegrityError:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=("La relación entre el producto " "y la categoría ya existe"),
+        )
+
+    # Auditoría: alta de relación
+    audit_event(
+        action="product_category.create",
+        resource="product_category",
+        resource_id=relation.id,
+        actor_id=current_user.userId,
+        changes=diff_changes({}, snapshot(relation)),
+    )
+
+    return relation
+
+
+# ============================================================
+# GET /product-categories
+#
+# Listar todas las relaciones.
+#
+# Seguridad:
+# ADMIN
+# OPERADOR
+# CLIENTE
+# ============================================================
+
+
+@router.get(
+    "/",
+    response_model=list[ProductCategoryRead],
+    status_code=status.HTTP_200_OK,
+    summary=("Listar relaciones producto-categoría"),
+    description=("Obtiene las relaciones registradas " "entre productos y categorías."),
+)
+def list_product_categories_endpoint(
+    page: int = Query(
+        default=1,
+        ge=1,
+        description="Número de página",
+    ),
+    limit: int = Query(
+        default=20,
+        ge=1,
+        le=100,
+        description=("Cantidad máxima de registros " "por página"),
+    ),
+    current_user: AuthenticatedUser = Depends(require_roles(*READ_ROLES)),
+    db: Session = Depends(get_db),
+):
+
+    skip = (page - 1) * limit
+
+    return get_product_categories(
+        db,
+        skip=skip,
+        limit=limit,
+    )
+
+
+# ============================================================
+# IMPORTANTE:
+#
+# Las rutas específicas:
+#
+# /by-product/{product_id}
+# /by-category/{category_id}
+#
+# deben declararse ANTES de:
+#
+# /{relation_id}
+#
+# para evitar ambigüedad en FastAPI.
+# ============================================================
+
+
+# ============================================================
+# GET /product-categories/by-product/{product_id}
+#
+# Obtener categorías asignadas a un producto.
+#
+# Seguridad:
+# ADMIN
+# OPERADOR
+# CLIENTE
+# ============================================================
+
+
+@router.get(
+    "/by-product/{product_id}",
+    response_model=list[ProductCategoryRead],
+    status_code=status.HTTP_200_OK,
+    summary=("Consultar categorías de un producto"),
+    description=("Obtiene todas las categorías " "asignadas a un producto."),
+)
+def get_categories_of_product_endpoint(
+    product_id: UUID,
+    page: int = Query(
+        default=1,
+        ge=1,
+        description="Número de página",
+    ),
+    limit: int = Query(
+        default=20,
+        ge=1,
+        le=100,
+        description=("Cantidad máxima de registros " "por página"),
+    ),
+    current_user: AuthenticatedUser = Depends(require_roles(*READ_ROLES)),
+    db: Session = Depends(get_db),
+):
+
+    product = get_product(
+        db,
+        product_id,
+    )
+
+    if product is None:
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=("Producto no encontrado"),
+        )
+
+    skip = (page - 1) * limit
+
+    return get_categories_by_product(
+        db,
+        product_id,
+        skip=skip,
+        limit=limit,
+    )
+
+
+# ============================================================
+# GET /product-categories/by-category/{category_id}
+#
+# Obtener productos asociados a una categoría.
+#
+# Seguridad:
+# ADMIN
+# OPERADOR
+# CLIENTE
+# ============================================================
+
+
+@router.get(
+    "/by-category/{category_id}",
+    response_model=list[ProductCategoryRead],
+    status_code=status.HTTP_200_OK,
+    summary=("Consultar productos de una categoría"),
+    description=("Obtiene todos los productos " "asociados a una categoría."),
+)
+def get_products_of_category_endpoint(
+    category_id: UUID,
+    page: int = Query(
+        default=1,
+        ge=1,
+        description="Número de página",
+    ),
+    limit: int = Query(
+        default=20,
+        ge=1,
+        le=100,
+        description=("Cantidad máxima de registros " "por página"),
+    ),
+    current_user: AuthenticatedUser = Depends(require_roles(*READ_ROLES)),
+    db: Session = Depends(get_db),
+):
+
+    category = get_category(
+        db,
+        category_id,
+    )
+
+    if category is None:
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=("Categoría no encontrada"),
+        )
+
+    skip = (page - 1) * limit
+
+    return get_products_by_category(
+        db,
+        category_id,
+        skip=skip,
+        limit=limit,
+    )
+
+
+# ============================================================
+# GET /product-categories/{relation_id}
+#
+# Obtener una relación específica.
+#
+# Seguridad:
+# ADMIN
+# OPERADOR
+# CLIENTE
+# ============================================================
+
+
+@router.get(
+    "/{relation_id}",
+    response_model=ProductCategoryRead,
+    status_code=status.HTTP_200_OK,
+    summary=("Consultar relación producto-categoría"),
+    description=("Obtiene una relación específica " "mediante su UUID."),
+)
+def get_product_category_endpoint(
+    relation_id: UUID,
+    current_user: AuthenticatedUser = Depends(require_roles(*READ_ROLES)),
+    db: Session = Depends(get_db),
+):
+
+    relation = get_product_category(
+        db,
+        relation_id,
+    )
+
+    if relation is None:
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=("Relación producto-categoría " "no encontrada"),
+        )
+
+    return relation
+
+
+# ============================================================
+# PATCH /product-categories/{relation_id}
+#
+# Actualizar relación.
+#
+# Actualmente sirve principalmente para:
+#
+# estado = true / false
+#
+# Seguridad:
+# ADMIN
+# ============================================================
+
+
+@router.patch(
+    "/{relation_id}",
+    response_model=ProductCategoryRead,
+    status_code=status.HTTP_200_OK,
+    summary=("Actualizar relación producto-categoría"),
+    description=(
+        "Actualiza una relación entre "
+        "producto y categoría. "
+        "Requiere rol ADMIN."
+    ),
+)
+def update_product_category_endpoint(
+    relation_id: UUID,
+    payload: ProductCategoryUpdate,
+    current_user: AuthenticatedUser = Depends(
+        require_roles(*PRODUCT_CATEGORY_WRITE_ROLES)
+    ),
+    db: Session = Depends(get_db),
+):
+
+    relation = get_product_category(
+        db,
+        relation_id,
+    )
+
+    if relation is None:
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=("Relación producto-categoría " "no encontrada"),
+        )
+
+    # Valores previos ANTES de modificar
+    old_values = snapshot(relation)
+
+    try:
+
+        relation = update_product_category(
+            db,
+            relation,
+            payload,
+        )
+
+    except IntegrityError:
+
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=("No fue posible actualizar " "la relación producto-categoría"),
+        )
+
+    # Auditoría: solo campos que cambiaron (old / new)
+    audit_event(
+        action="product_category.update",
+        resource="product_category",
+        resource_id=relation.id,
+        actor_id=current_user.userId,
+        changes=diff_changes(old_values, snapshot(relation)),
+    )
+
+    return relation
+
+
+# ============================================================
+# DELETE /product-categories/{relation_id}
+#
+# Eliminar una relación.
+#
+# Seguridad:
+# ADMIN
+# ============================================================
+
+
+@router.delete(
+    "/{relation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary=("Eliminar relación producto-categoría"),
+    description=(
+        "Elimina una relación entre "
+        "producto y categoría. "
+        "Requiere rol ADMIN."
+    ),
+)
+def delete_product_category_endpoint(
+    relation_id: UUID,
+    current_user: AuthenticatedUser = Depends(
+        require_roles(*PRODUCT_CATEGORY_WRITE_ROLES)
+    ),
+    db: Session = Depends(get_db),
+):
+
+    relation = get_product_category(
+        db,
+        relation_id,
+    )
+
+    if relation is None:
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=("Relación producto-categoría " "no encontrada"),
+        )
+
+    # Valores previos ANTES de eliminar (borrado físico)
+    old_values = snapshot(relation)
+
+    delete_product_category(
+        db,
+        relation,
+    )
+
+    # Auditoría: eliminación de relación
+    audit_event(
+        action="product_category.delete",
+        resource="product_category",
+        resource_id=old_values.get("id"),
+        actor_id=current_user.userId,
+        changes=diff_changes(old_values, {}),
+    )
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
